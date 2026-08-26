@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "integration/**"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      # --- contract guards (see CONTRACT.md) ---
+      - name: Ban Tailwind v3 config
+        run: |
+          if ls tailwind.config.* >/dev/null 2>&1; then
+            echo "::error::tailwind.config.* is banned — Tailwind v4 uses @theme in globals.css"
+            exit 1
+          fi
+      - name: Ban Tailwind v3 directives
+        run: |
+          if grep -rn "@tailwind \(base\|components\|utilities\)" src/ 2>/dev/null; then
+            echo "::error::v3 @tailwind directives found — use @import \"tailwindcss\""
+            exit 1
+          fi
+      - name: Ban raw fetch to scan targets outside the safe fetcher
+        run: |
+          if grep -rn --include=*.ts --include=*.tsx -E "\b(fetch|undici|axios)\(" src/lib/collectors src/lib/checks 2>/dev/null | grep -v "src/lib/fetcher"; then
+            echo "::error::collectors/checks must use the SafeFetcher, never raw fetch"
+            exit 1
+          fi
+      - name: Ban undeclared environment variables
+        run: |
+          missing=0
+          for v in $(grep -rhoE "process\.env\.[A-Z_0-9]+" src/ 2>/dev/null | sed 's/process\.env\.//' | sort -u); do
+            case "$v" in
+              NODE_ENV|VERCEL_*|NEXT_PUBLIC_APP_URL) continue;;
+            esac
+            if ! grep -q "^$v=\|^# .*$v" .env.example; then
+              echo "::error::undeclared env var: $v (add it to src/contracts/env.ts + .env.example)"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+        env:
+          DATABASE_URL: "postgresql://user:pass@localhost:5432/postgres"
+          AUTH_SECRET: "ci-placeholder-secret-value-32-bytes-min"
+          TOKEN_PEPPER: "ci-placeholder-pepper-value-32-bytes-min"

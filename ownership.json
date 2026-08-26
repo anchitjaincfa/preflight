@@ -1,0 +1,24 @@
+{
+  "foundation": {
+    "owner": "integrator",
+    "paths": [
+      "package.json", "tsconfig.json", "next.config.ts", "postcss.config.mjs",
+      "vercel.json", "drizzle.config.ts", ".github/**", "CONTRACT.md", "ownership.json",
+      "src/contracts/**", "src/db/schema.ts", "src/db/client.ts",
+      "src/app/globals.css", "src/app/layout.tsx", "src/components/ui/**",
+      "src/lib/checks/registry.ts"
+    ]
+  },
+  "agents": {
+    "A1_fetcher":    ["src/lib/fetcher/**", "tests/fetcher/**"],
+    "A2_collectors": ["src/lib/collectors/**", "tests/collectors/**"],
+    "A3_checks_transport":  ["src/lib/checks/transport/**", "tests/checks/transport/**"],
+    "A4_checks_discovery":  ["src/lib/checks/discovery/**", "tests/checks/discovery/**"],
+    "A5_checks_experience": ["src/lib/checks/experience/**", "tests/checks/experience/**"],
+    "A6_platform":   ["src/lib/jobs/**", "src/lib/auth/**", "src/lib/repo/**", "src/lib/scoring/**", "src/app/api/scan/**", "src/app/api/auth/**", "src/app/api/v1/**", "src/app/api/cron/**", "tests/platform/**"],
+    "A7_report_ui":  ["src/app/(scan)/**", "src/app/r/**", "src/app/compare/**", "src/app/badge/**", "src/app/api/badge/**", "src/app/api/og/**", "src/components/report/**", "src/components/scan/**"],
+    "A8_marketing":  ["src/app/(marketing)/**", "src/app/llms.txt/**", "src/app/robots.ts", "src/app/sitemap.ts", "src/components/marketing/**"],
+    "A9_operator":   ["src/app/console/**", "src/app/login/**", "src/app/order/**", "src/app/portal/**", "src/app/api/orders/**", "src/app/api/leads/**", "src/app/api/monitors/**", "src/app/api/settings/**", "src/app/api/keys/**", "src/components/console/**", "src/lib/ops/**"],
+    "A10_artifacts": ["src/lib/artifacts/**", "src/lib/prompts/**", "src/lib/demo/**", "src/app/api/artifacts/**", "scripts/seed.ts", "tests/artifacts/**"]
+  }
+}
