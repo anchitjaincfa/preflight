@@ -16,9 +16,12 @@ import { serverEnv } from "@/contracts/env";
 import type { CheckDefinition, CheckResult, JsonValue, ScanSnapshot } from "@/contracts/scanner";
 import { fingerprintStack, generateManualTasks } from "@/lib/checks/experience";
 import {
+  MAX_SUBRESOURCE_HOSTS,
   PART_SCHEMA_VERSION,
   runCollector,
   stepBudgetFor,
+  subresourceHostnames,
+  sumPartBudgets,
   systemClock,
   type CollectorContext,
   type SnapshotPart,
@@ -60,6 +63,8 @@ export interface DispatchResult {
   /** Populated by `finalize`, so the runner can write the job's score row. */
   readonly score?: ScoreDetail;
   readonly stack?: JsonValue;
+  /** What a collection step actually spent, so the runner can persist it. */
+  readonly budgetUsed?: { readonly requests: number; readonly decodedBytes: number };
 }
 
 const EVALUATION_SCHEMA = "evaluation-summary/1";
@@ -90,12 +95,21 @@ async function runCollection(context: DispatchContext): Promise<DispatchResult> 
   const { job, step, snapshot } = context;
   const stepBudget = stepBudgetFor(step.key);
 
-  // The scan-wide ceiling minus what earlier invocations already spent, with
-  // the step's own allocation nested inside it. A step can therefore never
-  // spend another step's budget, and the scan can never exceed SCAN_BUDGET.
+  // What the OTHER steps have already spent. This step's own part is skipped on
+  // purpose: a retry overwrites it (snapshot_parts is keyed on job_id+step_key),
+  // so charging the failed attempt's spend here would make attempt 2 start with
+  // less than its allocation and attempt 3 with none — a step that failed once
+  // for any reason would then be guaranteed to fail again on BUDGET_EXHAUSTED.
+  const spentElsewhere = sumPartBudgets(
+    context.parts.filter((part) => part.stepKey !== step.key),
+  );
+
+  // The scan-wide ceiling minus that, with the step's own allocation nested
+  // inside it. A step can therefore never spend another step's budget, and the
+  // scan can never exceed SCAN_BUDGET.
   const remainingScan = {
-    requests: Math.max(0, SCAN_BUDGET.requests - snapshot.budgets.requestsUsed),
-    decodedBytes: Math.max(0, SCAN_BUDGET.decodedBytes - snapshot.budgets.decodedBytesUsed),
+    requests: Math.max(0, SCAN_BUDGET.requests - spentElsewhere.requests),
+    decodedBytes: Math.max(0, SCAN_BUDGET.decodedBytes - spentElsewhere.decodedBytes),
   };
   const scanLedger = createStepLedger(remainingScan, null);
   const ledger = createStepLedger(
@@ -110,8 +124,7 @@ async function runCollection(context: DispatchContext): Promise<DispatchResult> 
 
   const fetcher = createSafeFetcher({
     budget: ledger,
-    // A redirect must not be able to walk the scan onto another site.
-    allowedHostnames: [snapshot.target.asciiHostname.length > 0 ? snapshot.target.asciiHostname : job.host],
+    allowedHostnames: allowedHostnamesFor(context),
   });
 
   const collectorContext: CollectorContext = {
@@ -136,9 +149,12 @@ async function runCollection(context: DispatchContext): Promise<DispatchResult> 
     payload: part as unknown as JsonValue,
     schemaVersion: PART_SCHEMA_VERSION,
     status: part.status,
+    budgetUsed: part.budgetUsed,
     ...(part.status === "failed"
       ? {
-          errorClass: "INTERNAL" as const,
+          errorClass: part.errors.some((error) => error.class === "OPTIONAL_PROVIDER")
+            ? ("OPTIONAL_PROVIDER" as const)
+            : ("INTERNAL" as const),
           message:
             part.errors[0]?.safeMessage ??
             part.notes[0] ??
@@ -146,6 +162,37 @@ async function runCollection(context: DispatchContext): Promise<DispatchResult> 
         }
       : {}),
   };
+}
+
+/**
+ * The hostnames a step may reach at all.
+ *
+ * This is a SCOPE control, not the SSRF control. Everything in
+ * `src/lib/fetcher/**` — the IANA special-purpose classification, the
+ * fail-closed mixed-answer rule, address pinning and the per-hop
+ * re-validation — still applies to every single request, on every host named
+ * here, and none of it is relaxed by anything below.
+ *
+ * For page-shaped steps the answer is just the target: a redirect must not be
+ * able to walk the scan onto another site. `sample_assets` is different in kind.
+ * Its whole job is subresources, and on most real sites those live on a CDN
+ * (`cdn.prod.website-files.com`, `cdn.shopify.com`, `*.vercel-storage.com`,
+ * font hosts). Restricting it to the page's own host does not make it safer —
+ * the SSRF defences are what make it safe — it just makes asset sampling return
+ * nothing on essentially every site with a CDN.
+ *
+ * So asset sampling additionally gets the hosts the SITE ITSELF told us it
+ * loads subresources from, read out of the snapshot we have already collected,
+ * deduplicated, deterministically ordered and capped at
+ * `MAX_SUBRESOURCE_HOSTS`. Never `null`; never "allow everything".
+ */
+export function allowedHostnamesFor(context: DispatchContext): readonly string[] {
+  const { job, step, snapshot, parts } = context;
+  const host =
+    snapshot.target.asciiHostname.length > 0 ? snapshot.target.asciiHostname : job.host;
+  const base = [host];
+  if (step.key !== "sample_assets") return base;
+  return [...base, ...subresourceHostnames(parts, base, MAX_SUBRESOURCE_HOSTS)];
 }
 
 /* -------------------------------------------------------------------------- */

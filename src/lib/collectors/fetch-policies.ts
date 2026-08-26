@@ -27,6 +27,7 @@ import {
   capabilityEntries,
   classifyFetchFailure,
   collectionError,
+  effectiveOrigin,
   fetchFailureMessage,
   fetchUnavailableReason,
   hasTimeForRequest,
@@ -34,6 +35,7 @@ import {
   makePart,
   observationId,
   originUrl,
+  partStatusFor,
   priorTarget,
   requestTimeoutMs,
   toHttpObservation,
@@ -67,7 +69,11 @@ export async function collectPolicies(ctx: CollectorContext): Promise<SnapshotPa
 
   /* ------------------------------------------------------------ robots */
 
-  const robotsUrl = originUrl(target.origin, "/robots.txt");
+  // The origin the site actually settled on, not the one the user typed: a
+  // redirect chain that `capture_root` already walked must not be re-walked
+  // here, because every hop costs one of this step's two request tokens.
+  const origin = effectiveOrigin(target);
+  const robotsUrl = originUrl(origin, "/robots.txt");
   const robots = await fetchResource(ctx, budget, {
     url: robotsUrl,
     kind: "robots",
@@ -77,7 +83,7 @@ export async function collectPolicies(ctx: CollectorContext): Promise<SnapshotPa
   });
 
   if (robots.observation === null) {
-    const err = failureError(STEP, robots.failure, "robots", robotsUrl, notes);
+    const err = failureError(STEP, robots.failure, "robots", robotsUrl, notes, robots.reason);
     errors.push(err);
     capabilities.push({
       capability: "robots",
@@ -97,7 +103,7 @@ export async function collectPolicies(ctx: CollectorContext): Promise<SnapshotPa
 
   /* ------------------------------------------------------ security.txt */
 
-  const securityUrl = originUrl(target.origin, "/.well-known/security.txt");
+  const securityUrl = originUrl(origin, "/.well-known/security.txt");
   const security = await fetchResource(ctx, budget, {
     url: securityUrl,
     kind: "security_txt",
@@ -113,6 +119,7 @@ export async function collectPolicies(ctx: CollectorContext): Promise<SnapshotPa
       "security_txt",
       securityUrl,
       notes,
+      security.reason,
     );
     errors.push(err);
     capabilities.push({
@@ -137,7 +144,7 @@ export async function collectPolicies(ctx: CollectorContext): Promise<SnapshotPa
 
   return makePart({
     stepKey: STEP,
-    status: resources.length > 0 ? "succeeded" : "failed",
+    status: partStatusFor(resources.length > 0, errors),
     startedAt,
     finishedAt: ctx.clock.nowIso(),
     capabilities: capabilityEntries(
@@ -229,16 +236,25 @@ export function failureError(
   capability: "robots" | "security_txt" | "sitemap" | "llms" | "manifest",
   url: string,
   notes: string[],
+  reason: ResourceFetch["reason"] | null = null,
 ): CollectionError {
   if (failure === null) {
-    notes.push(`${capability}: not attempted (budget or deadline)`);
+    // Never attempted. A deadline is worth another attempt; an exhausted
+    // budget is deterministic, so retrying it just spends attempts to reach
+    // the same answer.
+    const outOfBudget = reason === "BUDGET_EXHAUSTED";
+    notes.push(
+      `${capability}: not attempted (${outOfBudget ? "budget" : "deadline"})`,
+    );
     return collectionError({
       stepKey,
       capability,
       cls: "INTERNAL",
-      safeMessage: "request was not attempted: budget or deadline reached",
+      safeMessage: outOfBudget
+        ? "request was not attempted: the step request budget was exhausted"
+        : "request was not attempted: the step deadline was reached",
       url,
-      retryable: true,
+      retryable: !outOfBudget,
     });
   }
   return collectionError({

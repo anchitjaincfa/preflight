@@ -29,6 +29,7 @@ import {
   hasTimeForRequest,
   makePart,
   observationId,
+  partStatusFor,
   priorInventory,
   requestTimeoutMs,
   resolveUrl,
@@ -282,7 +283,22 @@ export async function collectAssetSample(ctx: CollectorContext): Promise<Snapsho
     notes.push(`asset sampling stopped early: ${stoppedEarly} limit reached`);
   }
 
-  const completed = assets.filter((asset) => asset.http !== null).length;
+  const completedCount = assets.filter((asset) => asset.http !== null).length;
+  if (stoppedEarly === "deadline" && completedCount === 0) {
+    // Nothing observed, and the reason was the clock: worth another attempt.
+    errors.push(
+      collectionError({
+        stepKey: STEP,
+        capability: "assets.sample",
+        cls: "TOTAL_TIMEOUT",
+        safeMessage: "the step deadline was reached before any asset was sampled",
+        url: null,
+        retryable: true,
+      }),
+    );
+  }
+
+  const completed = completedCount;
   const finished = finishSampling(metadata, attempted, completed, failed);
   const capability =
     completed > 0
@@ -302,7 +318,10 @@ export async function collectAssetSample(ctx: CollectorContext): Promise<Snapsho
 
   return makePart({
     stepKey: STEP,
-    status: completed > 0 ? "succeeded" : "failed",
+    // Every asset having been refused is a fact about the site's CDN and our
+    // scope rules, not a step to run three times. Only a retryable error —
+    // a timeout, a reset — sends this step round again.
+    status: partStatusFor(completed > 0, errors),
     startedAt,
     finishedAt: ctx.clock.nowIso(),
     capabilities: capabilityEntries([["assets.sample", capability]]),

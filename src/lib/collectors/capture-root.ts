@@ -36,6 +36,8 @@ import {
   makePart,
   normalizeTarget,
   observationId,
+  originOf,
+  partStatusFor,
   requestTimeoutMs,
   toDnsObservation,
   toHttpObservation,
@@ -158,13 +160,17 @@ export async function collectRoot(ctx: CollectorContext): Promise<SnapshotPart> 
   let root: PageObservation | null = null;
   let result: SafeFetchResult | null = null;
 
+  let notAttempted: "deadline" | "budget" | null = null;
   if (!hasTimeForRequest(ctx)) {
+    notAttempted = "deadline";
     notes.push("step deadline reached before the root request");
   } else if (!budget.reserveRequest()) {
+    notAttempted = "budget";
     notes.push("request budget exhausted before the root request");
   } else {
     const granted = budget.reserveBytes(ROOT_MAX_DECODED_BYTES);
     if (granted === 0) {
+      notAttempted = "budget";
       notes.push("byte budget exhausted before the root request");
     } else {
       result = await ctx.fetcher.fetch({
@@ -189,7 +195,9 @@ export async function collectRoot(ctx: CollectorContext): Promise<SnapshotPart> 
             cls: "INTERNAL",
             safeMessage: notes[0] ?? "root request was not attempted",
             url: target.normalizedUrl,
-            retryable: true,
+            // A deadline is worth another attempt; an exhausted budget is
+            // deterministic and retrying it only spends attempts.
+            retryable: notAttempted !== "budget",
           })
         : collectionError({
             stepKey: STEP,
@@ -205,7 +213,10 @@ export async function collectRoot(ctx: CollectorContext): Promise<SnapshotPart> 
     }
     return makePart({
       stepKey: STEP,
-      status: "failed",
+      // A refusal we can never talk our way out of — an address we will not
+      // dial, a scope rule, an exhausted budget — is an observation, not a
+      // step to run twice more. A transient network error still retries.
+      status: partStatusFor(false, errors),
       startedAt,
       finishedAt: ctx.clock.nowIso(),
       capabilities: capabilityEntries(
@@ -282,7 +293,10 @@ export async function collectRoot(ctx: CollectorContext): Promise<SnapshotPart> 
     dom = parseHtml({
       html: body,
       baseUrl: result.finalUrl,
-      origin: target.origin,
+      // Classify internal/external against the origin the document was SERVED
+      // from. Using the pre-redirect origin makes every link on a site that
+      // redirects apex -> www (or http -> https) read as off-site.
+      origin: originOf(result.finalUrl) ?? target.origin,
       contentType: result.contentType,
       observationId: httpId,
       bodyTruncated: result.truncated,

@@ -57,7 +57,7 @@ const MiB = 1024 * 1024;
 
 export const STEP_GRAPH: readonly StepSpec[] = [
   { key: "capture_root", seq: 10, title: "Fetching the page", deps: [], kind: "collect", budget: { requests: 6, decodedBytes: 2 * MiB } },
-  { key: "fetch_policies", seq: 20, title: "Reading robots & policies", deps: ["capture_root"], kind: "collect", budget: { requests: 2, decodedBytes: 256 * 1024 } },
+  { key: "fetch_policies", seq: 20, title: "Reading robots & policies", deps: ["capture_root"], kind: "collect", budget: { requests: 3, decodedBytes: 256 * 1024 } },
   { key: "fetch_discovery", seq: 30, title: "Sitemap, llms.txt & manifest", deps: ["capture_root", "fetch_policies"], kind: "collect", budget: { requests: 5, decodedBytes: 1 * MiB } },
   { key: "sample_pages", seq: 40, title: "Sampling internal pages", deps: ["fetch_discovery"], kind: "collect", budget: { requests: 12, decodedBytes: 2 * MiB } },
   { key: "sample_assets", seq: 50, title: "Sampling assets", deps: ["capture_root", "fetch_policies"], kind: "collect", budget: { requests: 8, decodedBytes: 1 * MiB } },
@@ -73,7 +73,7 @@ export const STEP_GRAPH: readonly StepSpec[] = [
 ];
 
 /** Global ceilings. Per-step budgets sum below these on purpose. */
-export const SCAN_BUDGET = { requests: 40, decodedBytes: 8 * MiB } as const;
+export const SCAN_BUDGET = { requests: 42, decodedBytes: 8 * MiB } as const;
 
 /**
  * Timing margins. The lease MUST outlive the work deadline, or two workers

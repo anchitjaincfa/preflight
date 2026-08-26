@@ -27,10 +27,12 @@ import {
   capabilityEntries,
   collapseWhitespace,
   compareStrings,
+  effectiveOrigin,
   findPart,
   isSameOrigin,
   makePart,
   originUrl,
+  partStatusFor,
   priorRoot,
   priorTarget,
   resolveUrl,
@@ -73,6 +75,10 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
     });
   }
 
+  // Where the site actually lives after `capture_root` followed its redirects.
+  // Addressing the pre-redirect origin re-walks the chain and bills every hop
+  // to this step, and classifies the site's own pages as off-site.
+  const origin = effectiveOrigin(target);
   const rootDom = priorRoot(ctx.prior)?.dom ?? null;
   const policies = findPart(ctx.prior, "fetch_policies");
   const robotsParsed =
@@ -81,10 +87,10 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
   /* ---------------------------------------------------------- sitemap */
 
   const declared = robotsSitemaps(robotsParsed)
-    .map((raw) => resolveUrl(target.origin, raw))
+    .map((raw) => resolveUrl(origin, raw))
     .filter((url): url is string => url !== null);
   const candidates: string[] = [];
-  for (const url of [...declared, originUrl(target.origin, "/sitemap.xml")]) {
+  for (const url of [...declared, originUrl(origin, "/sitemap.xml")]) {
     if (!candidates.includes(url)) candidates.push(url);
   }
   if (declared.length > 0) {
@@ -174,8 +180,9 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
       STEP,
       lastFailure,
       "sitemap",
-      candidates[0] ?? originUrl(target.origin, "/sitemap.xml"),
+      candidates[0] ?? originUrl(origin, "/sitemap.xml"),
       notes,
+      lastFailure === null ? "BUDGET_EXHAUSTED" : null,
     );
     errors.push(err);
     capabilities.push({
@@ -186,7 +193,7 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
 
   /* ------------------------------------------------------------ llms.txt */
 
-  const llmsUrl = originUrl(target.origin, "/llms.txt");
+  const llmsUrl = originUrl(origin, "/llms.txt");
   const llms = await fetchResource(ctx, budget, {
     url: llmsUrl,
     kind: "llms",
@@ -195,7 +202,7 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
     purpose: "discovery",
   });
   if (llms.observation === null) {
-    const err = failureError(STEP, llms.failure, "llms", llmsUrl, notes);
+    const err = failureError(STEP, llms.failure, "llms", llmsUrl, notes, llms.reason);
     errors.push(err);
     capabilities.push({ capability: "llms", status: unavailable(STEP, llms.reason, err.id) });
   } else {
@@ -232,7 +239,14 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
       purpose: "discovery",
     });
     if (manifest.observation === null) {
-      const err = failureError(STEP, manifest.failure, "manifest", manifestHref, notes);
+      const err = failureError(
+        STEP,
+        manifest.failure,
+        "manifest",
+        manifestHref,
+        notes,
+        manifest.reason,
+      );
       errors.push(err);
       capabilities.push({
         capability: "manifest",
@@ -310,7 +324,7 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
   /* ----------------------------------------------------------- inventories */
 
   const inventory = buildInventory({
-    origin: target.origin,
+    origin,
     normalizedUrl: target.normalizedUrl,
     sitemapUrls,
     rootDom,
@@ -318,7 +332,7 @@ export async function collectDiscovery(ctx: CollectorContext): Promise<SnapshotP
 
   return makePart({
     stepKey: STEP,
-    status: resources.length > 0 ? "succeeded" : "failed",
+    status: partStatusFor(resources.length > 0, errors),
     startedAt,
     finishedAt: ctx.clock.nowIso(),
     capabilities: capabilityEntries(

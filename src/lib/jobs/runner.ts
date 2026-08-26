@@ -25,6 +25,7 @@ import {
   loadSteps,
   markJobRunning,
   markJobTerminal,
+  refreshJobBudgetUsage,
   tallySteps,
 } from "@/lib/repo";
 import type { ScanProgress } from "@/contracts/api";
@@ -212,6 +213,7 @@ async function runOneStep(
     if (step.key === "finalize" && result.score !== undefined) {
       await writeScore(job.id, result);
     }
+    await recordBudgetUsage(job.id, step);
     return "succeeded";
   }
 
@@ -231,7 +233,26 @@ async function runOneStep(
     retryable: result.status !== "skipped",
   });
   if (!landed.applied) return "running";
+  await recordBudgetUsage(job.id, step);
   return landed.status;
+}
+
+/**
+ * Persist the scan's real outbound spend after a collection step lands.
+ *
+ * Recomputed from `snapshot_parts` rather than incremented, so it is correct
+ * even when two invocations advanced two independent steps of the same job at
+ * the same moment. It is a reporting figure — the ledgers, not this column, are
+ * what actually stop a scan overspending — so a failure to write it must never
+ * take down a step that has already landed successfully.
+ */
+async function recordBudgetUsage(jobId: string, step: LeasedStep): Promise<void> {
+  if (step.kind !== "collect") return;
+  try {
+    await refreshJobBudgetUsage(jobId);
+  } catch {
+    // Left for the next step (or the next drive) to recompute.
+  }
 }
 
 /**

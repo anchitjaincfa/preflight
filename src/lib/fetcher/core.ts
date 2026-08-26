@@ -321,15 +321,20 @@ export function createFetcherCore(options: FetcherCoreOptions): SafeFetcher {
 
     // 3. Budget. Bytes first (a request we cannot read is a request we should
     //    not make), then the request token - reserved BEFORE any dialling.
-    const perRequestCap = Math.min(
-      request.maxDecodedBytes ?? limits.maxDecodedBytes,
-      limits.maxDecodedBytes,
+    const perRequestCap = Math.max(
+      0,
+      Math.min(request.maxDecodedBytes ?? limits.maxDecodedBytes, limits.maxDecodedBytes),
     );
     const byteAllowance = Math.max(
       0,
       Math.min(perRequestCap, budget.decodedBytesLimit - budget.decodedBytesUsed),
     );
-    if (byteAllowance <= 0) {
+    // A caller that asked for NO body — every HEAD probe passes
+    // `maxDecodedBytes: 0` — reads nothing and therefore costs no bytes.
+    // Refusing it for want of byte budget refused a request that spends none,
+    // which turned every HEAD in the scan into a BUDGET_EXHAUSTED block. Only
+    // refuse when bytes were actually wanted and there are none left.
+    if (perRequestCap > 0 && byteAllowance <= 0) {
       return { kind: "blocked", blocked: blocked(requestedUrl, "BUDGET_EXHAUSTED", BUDGET_MESSAGE) };
     }
     if (!budget.reserveRequest()) {

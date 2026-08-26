@@ -24,6 +24,7 @@ import {
   classifyFetchFailure,
   collectionError,
   compareStrings,
+  effectiveOrigin,
   fetchFailureMessage,
   findPart,
   hasTimeForRequest,
@@ -31,6 +32,7 @@ import {
   nonexistentProbePath,
   observationId,
   originUrl,
+  partStatusFor,
   priorRoot,
   priorTarget,
   requestTimeoutMs,
@@ -73,6 +75,7 @@ export async function collectLinksAndTrust(
 
   /* ------------------------------------------------------- link population */
 
+  const origin = effectiveOrigin(target);
   const rootPage = priorRoot(ctx.prior);
   const sampledPages = findPart(ctx.prior, "sample_pages")?.pages ?? [];
   const alreadyFetched = new Set<string>([
@@ -219,7 +222,7 @@ export async function collectLinksAndTrust(
   /* --------------------------------------------------------- 404 probe */
 
   const probePath = nonexistentProbePath(ctx.job.id);
-  const probeUrl = originUrl(target.origin, probePath);
+  const probeUrl = originUrl(origin, probePath);
   let trust404: PageObservation | null = null;
   let trust404Capability = unavailable(STEP, "NOT_COLLECTED", null);
 
@@ -269,7 +272,7 @@ export async function collectLinksAndTrust(
             : parseHtml({
                 html: result.body,
                 baseUrl: result.finalUrl,
-                origin: target.origin,
+                origin,
                 contentType: result.contentType,
                 observationId: httpId,
                 bodyTruncated: result.truncated,
@@ -287,11 +290,26 @@ export async function collectLinksAndTrust(
     }
   }
 
+  const observedAnything =
+    completed > 0 || trust404 !== null || population.length === 0;
+  if (stoppedEarly === "deadline" && !observedAnything) {
+    errors.push(
+      collectionError({
+        stepKey: STEP,
+        capability: "links.sample",
+        cls: "TOTAL_TIMEOUT",
+        safeMessage: "the step deadline was reached before any link was probed",
+        url: null,
+        retryable: true,
+      }),
+    );
+  }
+
   const finished = finishSampling(metadata, attempted, completed, failed);
 
   return makePart({
     stepKey: STEP,
-    status: completed > 0 || trust404 !== null ? "succeeded" : "failed",
+    status: partStatusFor(observedAnything, errors),
     startedAt,
     finishedAt: ctx.clock.nowIso(),
     capabilities: capabilityEntries([

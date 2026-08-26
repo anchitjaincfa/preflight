@@ -43,6 +43,7 @@ export {
   markJobRunning,
   markJobTerminal,
   numericToNumber,
+  refreshJobBudgetUsage,
   requireJob,
   scanResponseUrls,
   tallySteps,

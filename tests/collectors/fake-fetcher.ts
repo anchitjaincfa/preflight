@@ -104,9 +104,22 @@ export function makeFakeFetcher(
       return { ...PUBLIC_RESOLUTION, hostname, asciiHostname: hostname, ...options.resolution };
     },
     async fetch(request: SafeFetchRequest): Promise<SafeFetchResult> {
+      // The real SafeFetcher charges the ledger itself, once per HOP, before it
+      // dials — the collector's StepBudget only decides whether to ask. The fake
+      // has to do the same or `part.budgetUsed` measures nothing.
+      if (!budget.reserveRequest()) {
+        return {
+          outcome: "blocked",
+          requestedUrl: request.url,
+          reason: "BUDGET_EXHAUSTED",
+          message: "budget exhausted",
+        };
+      }
       calls.push({ url: request.url, method: request.method });
       const fixture = lookup(request.url, request.method);
       if (fixture === null) {
+        const notFoundBytes = request.method === "HEAD" ? 0 : 9;
+        if (notFoundBytes > 0) budget.reserveBytes(notFoundBytes);
         return {
           outcome: "ok",
           requestedUrl: request.url,
@@ -146,6 +159,15 @@ export function makeFakeFetcher(
 
       const body = request.method === "HEAD" ? null : (fixture.body ?? "");
       const decoded = body === null ? 0 : Buffer.byteLength(body, "utf8");
+      const charged = Math.min(decoded, request.maxDecodedBytes ?? decoded);
+      if (charged > 0 && !budget.reserveBytes(charged)) {
+        return {
+          outcome: "blocked",
+          requestedUrl: request.url,
+          reason: "BUDGET_EXHAUSTED",
+          message: "budget exhausted",
+        };
+      }
       const https = fixture.https ?? request.url.startsWith("https://");
       return {
         outcome: "ok",
@@ -161,7 +183,7 @@ export function makeFakeFetcher(
         ipVersion: 4,
         body,
         wireBytes: decoded,
-        decodedBytes: Math.min(decoded, request.maxDecodedBytes ?? decoded),
+        decodedBytes: charged,
         truncated: false,
         contentType: fixture.contentType ?? "text/html; charset=utf-8",
         timings: { dnsMs: 1, connectMs: 2, ttfbMs: 3, totalMs: 4 },

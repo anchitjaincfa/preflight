@@ -42,7 +42,14 @@ export type {
   StepBudgetSpec,
   TargetFacts,
 } from "./types";
-export { systemClock } from "./util";
+export {
+  MAX_SUBRESOURCE_HOSTS,
+  effectiveOrigin,
+  partStatusFor,
+  subresourceHostnames,
+  sumPartBudgets,
+  systemClock,
+} from "./util";
 
 export const COLLECTORS: Readonly<Partial<Record<StepKey, Collector>>> = {
   capture_root: collectRoot,

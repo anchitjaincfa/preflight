@@ -35,6 +35,7 @@ import type {
   PartStatus,
   SnapshotPart,
   StepBudgetSpec,
+  TargetFacts,
 } from "./types";
 import { PART_SCHEMA_VERSION } from "./types";
 
@@ -274,6 +275,85 @@ export function isSameOrigin(url: string, origin: string): boolean {
 export function originUrl(origin: string, path: string): string {
   const base = origin.replace(/\/+$/, "");
   return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+/**
+ * The origin later steps should actually address.
+ *
+ * `capture_root` records BOTH the origin the user typed and the url the site
+ * redirected us to. `target.origin` stays as-typed — it is what the report
+ * shows and what `normalizedUrl` was built from — but addressing it again is
+ * how `https://example.com/robots.txt` re-walks a redirect chain that
+ * `capture_root` already paid for. Every hop costs a request token, which is
+ * exactly how a two-request step budget vanishes before robots.txt is read.
+ * Once we know where the site really lives, origin-relative resources are
+ * fetched from there.
+ */
+export function effectiveOrigin(target: TargetFacts): string {
+  const settled = target.finalUrl === null ? null : originOf(target.finalUrl);
+  return settled ?? target.origin;
+}
+
+/** Hard cap on how far `sample_assets` may reach outside the target host. */
+export const MAX_SUBRESOURCE_HOSTS = 10;
+
+/**
+ * Hostnames the pages we have ALREADY collected load subresources from.
+ *
+ * `allowedHostnames` is a SCOPE control — it stops a redirect walking the scan
+ * onto an unrelated site — and it is not, and must never be mistaken for, the
+ * SSRF control. Every hostname returned here is still resolved by us,
+ * classified against the IANA special-purpose registries, pinned to one
+ * verified address and re-validated on every hop. What this function does is
+ * narrower: a CDN host that the site itself told us it loads scripts, styles,
+ * images and fonts from is in scope for asset sampling, because otherwise asset
+ * sampling is broken on every site with a CDN.
+ *
+ * Deterministic (inventory rank order, then root-document order), deduplicated,
+ * and bounded by `cap`. Nothing is derived from anything but the snapshot.
+ */
+export function subresourceHostnames(
+  parts: readonly SnapshotPart[],
+  baseHostnames: readonly string[],
+  cap: number = MAX_SUBRESOURCE_HOSTS,
+): string[] {
+  const covered = baseHostnames
+    .map((entry) => entry.trim().toLowerCase().replace(/\.$/, ""))
+    .filter((entry) => entry !== "");
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const consider = (raw: string | null, base: string | null): void => {
+    if (raw === null || out.length >= cap) return;
+    const absolute = base === null ? raw : resolveUrl(base, raw);
+    if (absolute === null) return;
+    let host: string;
+    try {
+      host = new URL(absolute).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    } catch {
+      return;
+    }
+    if (host === "" || seen.has(host)) return;
+    seen.add(host);
+    if (covered.some((entry) => host === entry || host.endsWith(`.${entry}`))) return;
+    out.push(host);
+  };
+
+  const ordered = [...parts].sort((a, b) => compareStrings(a.stepKey, b.stepKey));
+  // The discovery inventory is already absolute and already rank-ordered.
+  for (const part of ordered) {
+    for (const asset of part.inventory?.assets ?? []) consider(asset.url, null);
+  }
+  // Fall back to the root document itself, in document order.
+  for (const part of ordered) {
+    const dom = part.root?.dom ?? null;
+    if (dom === null) continue;
+    const base = part.root?.http.finalUrl ?? null;
+    for (const script of dom.scripts) consider(script.src, base);
+    for (const sheet of dom.stylesheets) consider(sheet.href, base);
+    for (const image of dom.images) consider(image.src, base);
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ headers */
@@ -547,85 +627,129 @@ export function nonexistentProbePath(seed: string): string {
 /* ------------------------------------------------------------------ budgets */
 
 /**
- * Step-local view of the global ledger. Reservation happens BEFORE dialling
- * (`SafeFetchRequest.maxDecodedBytes` is a hard ceiling, so a reservation can
- * only ever over-count). `settleBytes` returns the unused remainder as local
- * credit which the next reservation spends first - the ledger is never
- * double-charged and never permanently over-charged.
+ * Step-local view of the scan ledger.
+ *
+ * IMPORTANT — this class does NOT charge the ledger. It used to, and that was a
+ * bug: the SafeFetcher charges the same ledger again inside `fetch()`, once per
+ * HOP, so every logical request was billed at least twice and a single redirect
+ * on a 2-request step wiped the whole allocation out before the first byte
+ * arrived. The ledger reservation in `src/lib/fetcher/core.ts` is the ONE
+ * atomic charge, taken before any dialling, and it is the only place that can
+ * see redirect hops at all.
+ *
+ * What is left here is admission control and reporting:
+ *   * `reserveRequest` / `reserveBytes` answer "will the ledger still allow a
+ *     request of this size, inside this step's slice of STEP_GRAPH?" — a peek,
+ *     not a claim. That is sound because a collector issues its fetches
+ *     sequentially (one `await` at a time), and because the authoritative
+ *     reservation downstream still fails closed if it were ever wrong.
+ *   * `used` reports what the ledger ACTUALLY charged this step, redirect hops
+ *     included, so `part.budgetUsed` — and therefore `snapshot.budgets` and
+ *     `scan_jobs.requests_used` — is the truth rather than a lower bound.
  */
 export class StepBudget {
   readonly #ledger: BudgetLedger;
-  #requestsRemaining: number;
-  #bytesRemaining: number;
-  #credit = 0;
-  #requestsUsed = 0;
-  #bytesUsed = 0;
+  readonly #specRequests: number;
+  readonly #specBytes: number;
+  readonly #baseRequests: number;
+  readonly #baseBytes: number;
   #exhausted = false;
 
   constructor(ledger: BudgetLedger, spec: StepBudgetSpec | null) {
     this.#ledger = ledger;
-    this.#requestsRemaining = spec === null ? 0 : spec.requests;
-    this.#bytesRemaining = spec === null ? 0 : spec.decodedBytes;
+    this.#specRequests = spec === null ? 0 : Math.max(0, Math.floor(spec.requests));
+    this.#specBytes = spec === null ? 0 : Math.max(0, Math.floor(spec.decodedBytes));
+    this.#baseRequests = ledger.requestsUsed;
+    this.#baseBytes = ledger.decodedBytesUsed;
   }
 
   get exhausted(): boolean {
     return this.#exhausted;
   }
 
+  /** Real consumption charged to this step by the fetcher, hops included. */
+  get used(): { readonly requests: number; readonly decodedBytes: number } {
+    return {
+      requests: Math.max(0, this.#ledger.requestsUsed - this.#baseRequests),
+      decodedBytes: Math.max(0, this.#ledger.decodedBytesUsed - this.#baseBytes),
+    };
+  }
+
   get requestsRemaining(): number {
-    return this.#requestsRemaining;
+    const bySpec = this.#specRequests - this.used.requests;
+    const byLedger = this.#ledger.requestsLimit - this.#ledger.requestsUsed;
+    return Math.max(0, Math.min(bySpec, byLedger));
   }
 
   get bytesRemaining(): number {
-    return this.#bytesRemaining;
+    const bySpec = this.#specBytes - this.used.decodedBytes;
+    const byLedger = this.#ledger.decodedBytesLimit - this.#ledger.decodedBytesUsed;
+    return Math.max(0, Math.min(bySpec, byLedger));
   }
 
-  get used(): { readonly requests: number; readonly decodedBytes: number } {
-    return { requests: this.#requestsUsed, decodedBytes: this.#bytesUsed };
-  }
-
+  /** True when one more request still fits. The fetcher does the reserving. */
   reserveRequest(): boolean {
-    if (this.#requestsRemaining <= 0) {
+    if (this.requestsRemaining <= 0) {
       this.#exhausted = true;
       return false;
     }
-    if (!this.#ledger.reserveRequest()) {
-      this.#exhausted = true;
-      return false;
-    }
-    this.#requestsRemaining -= 1;
-    this.#requestsUsed += 1;
     return true;
   }
 
-  /** Returns the granted ceiling in bytes, or 0 when nothing was reserved. */
+  /** The ceiling to hand to `SafeFetchRequest.maxDecodedBytes`, or 0. */
   reserveBytes(planned: number): number {
-    const want = Math.max(0, Math.min(planned, this.#bytesRemaining));
-    if (want <= 0) {
+    const grant = Math.max(0, Math.min(Math.floor(planned), this.bytesRemaining));
+    if (grant <= 0) {
       this.#exhausted = true;
       return 0;
     }
-    const fromCredit = Math.min(this.#credit, want);
-    const need = want - fromCredit;
-    if (need > 0 && !this.#ledger.reserveBytes(need)) {
-      this.#exhausted = true;
-      return 0;
-    }
-    this.#credit -= fromCredit;
-    this.#bytesRemaining -= want;
-    return want;
+    return grant;
   }
 
-  /** Record actual consumption and hand back the unused reservation. */
+  /**
+   * Kept for call-site symmetry. Settlement happens in the ledger itself: the
+   * fetcher releases the unread remainder of every optimistic byte reservation,
+   * so there is nothing left here to reconcile.
+   */
   settleBytes(granted: number, actual: number): void {
-    const used = Math.max(0, Math.min(actual, granted));
-    this.#bytesUsed += used;
-    const unused = granted - used;
-    if (unused > 0) {
-      this.#credit += unused;
-      this.#bytesRemaining += unused;
-    }
+    void granted;
+    void actual;
   }
+}
+
+/* ------------------------------------------------------------ part outcome */
+
+/**
+ * The status a finished collection part should land on.
+ *
+ * A blocked or errored fetch is EVIDENCE about the site, not a failure of the
+ * step: `runCollector` never throws, and a site that refuses us, a robots rule,
+ * an exhausted budget or an address we will not dial are all things we OBSERVED
+ * and must record. So a part is only `failed` when it produced nothing AND at
+ * least one recorded error is retryable — i.e. when running the step again
+ * could plausibly yield different evidence. A deterministic refusal is recorded
+ * once, the owned capabilities go UNAVAILABLE with the accurate reason, and the
+ * step lands `succeeded` instead of burning three attempts on the same answer.
+ */
+export function partStatusFor(
+  produced: boolean,
+  errors: readonly CollectionError[],
+): PartStatus {
+  if (produced) return "succeeded";
+  return errors.some((error) => error.retryable) ? "failed" : "succeeded";
+}
+
+/** Sum the recorded spend of a set of parts. Pure; used for scan-wide totals. */
+export function sumPartBudgets(
+  parts: readonly SnapshotPart[],
+): { readonly requests: number; readonly decodedBytes: number } {
+  let requests = 0;
+  let decodedBytes = 0;
+  for (const part of parts) {
+    requests += Math.max(0, part.budgetUsed.requests);
+    decodedBytes += Math.max(0, part.budgetUsed.decodedBytes);
+  }
+  return { requests, decodedBytes };
 }
 
 /* ----------------------------------------------------------------- deadline */

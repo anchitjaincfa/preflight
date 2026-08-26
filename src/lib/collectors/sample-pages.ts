@@ -24,10 +24,12 @@ import {
   classifyFetchFailure,
   collectionError,
   compareStrings,
+  effectiveOrigin,
   fetchFailureMessage,
   hasTimeForRequest,
   makePart,
   observationId,
+  partStatusFor,
   priorInventory,
   priorTarget,
   requestTimeoutMs,
@@ -149,7 +151,7 @@ export async function collectPageSample(ctx: CollectorContext): Promise<Snapshot
         : parseHtml({
             html: result.body,
             baseUrl: result.finalUrl,
-            origin: target.origin,
+            origin: effectiveOrigin(target),
             contentType: result.contentType,
             observationId: httpId,
             bodyTruncated: result.truncated,
@@ -166,6 +168,19 @@ export async function collectPageSample(ctx: CollectorContext): Promise<Snapshot
 
   if (stoppedEarly !== null) {
     notes.push(`page sampling stopped early: ${stoppedEarly} limit reached`);
+  }
+  if (stoppedEarly === "deadline" && pages.length === 0) {
+    // Nothing observed, and the reason was the clock: worth another attempt.
+    errors.push(
+      collectionError({
+        stepKey: STEP,
+        capability: "pages.sample",
+        cls: "TOTAL_TIMEOUT",
+        safeMessage: "the step deadline was reached before any page was sampled",
+        url: null,
+        retryable: true,
+      }),
+    );
   }
 
   const metadata = finishSampling(plan.metadata, attempted, pages.length, failed);
@@ -187,7 +202,7 @@ export async function collectPageSample(ctx: CollectorContext): Promise<Snapshot
 
   return makePart({
     stepKey: STEP,
-    status: pages.length > 0 ? "succeeded" : "failed",
+    status: partStatusFor(pages.length > 0, errors),
     startedAt,
     finishedAt: ctx.clock.nowIso(),
     capabilities: capabilityEntries([["pages.sample", capability]]),

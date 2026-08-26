@@ -20,7 +20,7 @@ import {
   type StepStatus,
 } from "@/contracts/jobs";
 import { EVIDENCE_SCHEMA, RULESET_ID, RULESET_SEMVER } from "@/contracts/ruleset";
-import { getDb } from "@/db/client";
+import { getDb, sql } from "@/db/client";
 import { scanJobs, scanSteps, type ScanJob, type ScanStep } from "@/db/schema";
 import { hashPresentedToken, mintTokenPair, verifyToken } from "@/lib/auth";
 import { notFound } from "./http";
@@ -214,6 +214,42 @@ export async function markJobTerminal(
       error: error?.message ?? null,
     })
     .where(and(eq(scanJobs.id, jobId), inArray(scanJobs.status, ["queued", "running", "paused"])));
+}
+
+/**
+ * Recompute `scan_jobs.requests_used` / `decoded_bytes_used` from the parts on
+ * record.
+ *
+ * Nothing used to write these columns at all, so a completed scan reported 0
+ * requests and 0 bytes no matter what it had actually spent. They are recomputed
+ * ABSOLUTELY rather than incremented: `snapshot_parts` is keyed on
+ * (job_id, step_key), so a retried step replaces its part instead of adding a
+ * second one, and running this twice writes the same numbers (COMMANDMENT 16).
+ *
+ * The non-collector rows the runner writes for the same job — evaluation,
+ * deliverable and score summaries — carry no `budgetUsed`, and the
+ * `jsonb_typeof` guard skips them rather than trusting a cast.
+ */
+export async function refreshJobBudgetUsage(jobId: string): Promise<void> {
+  await sql`
+    UPDATE preflight.scan_jobs AS j
+    SET requests_used = t.requests_used,
+        decoded_bytes_used = t.decoded_bytes_used
+    FROM (
+      SELECT
+        COALESCE(SUM(
+          CASE WHEN jsonb_typeof(p.payload #> '{budgetUsed,requests}') = 'number'
+               THEN GREATEST((p.payload #>> '{budgetUsed,requests}')::numeric, 0)
+               ELSE 0 END), 0)::integer AS requests_used,
+        COALESCE(SUM(
+          CASE WHEN jsonb_typeof(p.payload #> '{budgetUsed,decodedBytes}') = 'number'
+               THEN GREATEST((p.payload #>> '{budgetUsed,decodedBytes}')::numeric, 0)
+               ELSE 0 END), 0)::integer AS decoded_bytes_used
+      FROM preflight.snapshot_parts AS p
+      WHERE p.job_id = ${jobId}::uuid
+    ) AS t
+    WHERE j.id = ${jobId}::uuid
+  `;
 }
 
 export interface StepTally {
