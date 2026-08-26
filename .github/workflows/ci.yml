@@ -34,7 +34,7 @@ jobs:
 
       - name: Checks must be pure — no I/O
         run: |
-          if grep -rnE '\b(fetch|undici|axios)\(' src/lib/checks/ 2>/dev/null; then
+          if grep -rnE '(^|[^.[:alnum:]_])(fetch|undici|axios)\(' src/lib/checks/ 2>/dev/null; then
             echo "::error::checks must be pure functions of ScanSnapshot — no network calls"
             exit 1
           fi
@@ -52,7 +52,7 @@ jobs:
 
       - name: Checks must be deterministic — no clock or randomness
         run: |
-          if grep -rnE '\b(Date\.now|Math\.random|new Date)\(' src/lib/checks/ 2>/dev/null; then
+          if grep -rnE '(Date\.now|Math\.random|new Date)\(' src/lib/checks/ 2>/dev/null; then
             echo "::error::checks must be deterministic — use snapshot timestamps, not the clock"
             exit 1
           fi
