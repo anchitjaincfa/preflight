@@ -10,16 +10,9 @@ import type { Metadata } from "next";
 import { GitCompare, PlugZap } from "lucide-react";
 import type { ApiError, CompareResponse } from "@/contracts/api";
 import { publicEnv } from "@/contracts/env";
-import {
-  Alert,
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  Field,
-  Input,
-} from "@/components/ui";
+import { Alert, Card, CardBody, CardHeader } from "@/components/ui";
 import { CompareView } from "@/components/report/CompareView";
+import { CompareForm } from "@/components/report/CompareForm";
 
 export const dynamic = "force-dynamic";
 
@@ -115,41 +108,11 @@ export default async function ComparePage(props: PageProps<"/compare">) {
           description="Paste the scan ids of a before and an after run. We only show a delta when the two runs used the same ruleset, profile and evidence schema."
         />
         <CardBody>
-          <form method="get" action="/compare" className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <Field
-              label="Before — scan id"
-              className="flex-1"
-              error={outcome.kind === "form" ? outcome.error : null}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  mono
-                  name="a"
-                  defaultValue={a}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder="00000000-0000-4000-8000-000000000000"
-                />
-              )}
-            </Field>
-            <Field label="After — scan id" className="flex-1">
-              {(control) => (
-                <Input
-                  {...control}
-                  mono
-                  name="b"
-                  defaultValue={b}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder="00000000-0000-4000-8000-000000000000"
-                />
-              )}
-            </Field>
-            <Button type="submit" icon={GitCompare}>
-              Compare
-            </Button>
-          </form>
+          <CompareForm
+            defaultA={a}
+            defaultB={b}
+            error={outcome.kind === "form" ? outcome.error : null}
+          />
         </CardBody>
       </Card>
 
