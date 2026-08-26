@@ -15,7 +15,6 @@
 
 import "server-only";
 
-import crypto from "node:crypto";
 import { cache } from "react";
 import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 
@@ -34,8 +33,8 @@ import type {
   Gate,
   SamplingMetadata,
 } from "@/contracts/scanner";
-import { serverEnv } from "@/contracts/env";
 import { db, hasDb } from "@/db/client";
+import { hashPresentedToken } from "@/lib/auth";
 import {
   artifacts as artifactsTable,
   checkResults,
@@ -74,30 +73,22 @@ export function looksLikeJobId(value: string): boolean {
 }
 
 /**
- * Candidate digests for a share token.
+ * Share tokens are matched against the ONE canonical digest published by
+ * `@/lib/auth` (which wraps `@/contracts/tokens`): HMAC-SHA256 over the
+ * TOKEN_PEPPER, domain-separated by token kind. Domain separation is why a
+ * share token can never be replayed as a run token.
  *
- * The token-minting side lives in the platform agent's auth module, which this
- * agent may not import, and `@/contracts/api` does not publish the digest
- * construction. Rather than invent one, we match against every standard
- * construction over the declared TOKEN_PEPPER in a single indexed lookup. This
- * only ever *matches* a hash — it never mints one — so it cannot weaken the
- * token. See the handoff notes: a published `hashToken` export would replace
- * this whole function with one call.
+ * `hashPresentedToken` refuses malformed or oversized input BEFORE doing any
+ * HMAC work and returns null — the caller then answers exactly as it would for
+ * a wrong-but-well-formed token, so a 404 leaks nothing either way.
  */
-function shareTokenDigests(token: string): Buffer[] {
-  let pepper = "";
+function shareTokenDigest(token: string): Buffer | null {
   try {
-    pepper = serverEnv.tokenPepper;
+    return hashPresentedToken(token, "share");
   } catch {
-    pepper = "";
+    // TOKEN_PEPPER unset (e.g. a preview deploy without secrets): fail closed.
+    return null;
   }
-  const digests: Buffer[] = [crypto.createHash("sha256").update(token).digest()];
-  if (pepper.length > 0) {
-    digests.push(crypto.createHash("sha256").update(pepper + token).digest());
-    digests.push(crypto.createHash("sha256").update(token + pepper).digest());
-    digests.push(crypto.createHmac("sha256", pepper).update(token).digest());
-  }
-  return digests;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -181,7 +172,9 @@ async function loadByShareToken(
   token: string,
   canonicalPath: string,
 ): Promise<ReportBundle | null> {
-  const digests = shareTokenDigests(token);
+  const digest = shareTokenDigest(token);
+  if (digest === null) return null;
+  const digests = [digest];
   const jobs = await db
     .select()
     .from(scanJobs)
