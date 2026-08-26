@@ -1,0 +1,54 @@
+name: Seed demo data
+
+# Manual only. Seeding is idempotent (upserts on seed_key), so re-running is safe.
+on:
+  workflow_dispatch:
+    inputs:
+      pooler:
+        description: "Which Supabase pooler host to use"
+        required: true
+        default: "aws-0"
+        type: choice
+        options: ["aws-0", "aws-1"]
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+
+      - name: Select and probe the pooler
+        env:
+          DB0: ${{ secrets.DATABASE_URL }}
+          DB1: ${{ secrets.DATABASE_URL_ALT }}
+          CHOICE: ${{ inputs.pooler }}
+        run: |
+          if [ "$CHOICE" = "aws-1" ]; then URL="$DB1"; else URL="$DB0"; fi
+          PROBE_URL="$URL" node --input-type=module -e "
+            import postgres from 'postgres';
+            const sql = postgres(process.env.PROBE_URL, {
+              prepare: false, ssl: 'require', max: 1, connect_timeout: 10,
+            });
+            const rows = await sql\`select count(*)::int as tables from pg_tables where schemaname = 'preflight'\`;
+            console.log('connected — preflight tables:', rows[0].tables);
+            await sql.end();
+          "
+          {
+            echo "SEED_DB_URL<<PFEOF"
+            echo "$URL"
+            echo "PFEOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Run seed
+        env:
+          DATABASE_URL: ${{ env.SEED_DB_URL }}
+          TOKEN_PEPPER: ${{ secrets.TOKEN_PEPPER }}
+          AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
+          OPERATOR_PASSWORD: ${{ secrets.OPERATOR_PASSWORD }}
+          OPERATOR_EMAIL: "operator@preflight.demo"
+          NEXT_PUBLIC_APP_URL: "https://preflight.vercel.app"
+        run: npm run seed
