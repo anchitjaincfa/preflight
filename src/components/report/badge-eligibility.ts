@@ -20,6 +20,10 @@ export interface BadgeVerdict {
   /** ISO date (YYYY-MM-DD) the badge asserts. */
   readonly verifiedOn: string | null;
   readonly host: string;
+  /** Which evaluation profile produced the verdict. */
+  readonly profile: string;
+  /** Severe checks that could not be judged. */
+  readonly unresolvedSevere: number;
 }
 
 export function isBadgeEligible(bundle: ReportBundle): BadgeVerdict {
@@ -33,6 +37,16 @@ export function isBadgeEligible(bundle: ReportBundle): BadgeVerdict {
   const criticals = report.findings.filter(
     (f) => f.state === "FAIL" && f.severity === "critical",
   ).length;
+
+  // "No blockers" must mean "no blockers exist", not "none were observed".
+  // A blocker- or critical-severity check that gated to UNKNOWN is precisely
+  // the case where we do not know — and the badge is a public claim on someone
+  // else's site, so it fails closed rather than reading silence as a pass.
+  const unresolvedSevere = report.findings.filter(
+    (f) =>
+      f.state === "UNKNOWN" &&
+      (f.severity === "blocker" || f.severity === "critical"),
+  );
 
   if (report.job.demo) {
     unmet.push("This is a seeded demo scan, so it can never carry a badge.");
@@ -72,6 +86,18 @@ export function isBadgeEligible(bundle: ReportBundle): BadgeVerdict {
       `${criticals} failing critical ${criticals === 1 ? "check" : "checks"}; the badge allows ${BADGE_REQUIREMENTS.maxCriticals}.`,
     );
   }
+  if (unresolvedSevere.length > 0) {
+    const optional = unresolvedSevere.filter((f) => f.evidenceMode === "OPTIONAL").length;
+    const detail =
+      optional === unresolvedSevere.length
+        ? " They need an optional provider (PageSpeed or the AI review) that is not configured."
+        : "";
+    unmet.push(
+      `${unresolvedSevere.length} blocker- or critical-severity ${
+        unresolvedSevere.length === 1 ? "check" : "checks"
+      } could not be judged, so we cannot say the site is clear of them.${detail}`,
+    );
+  }
   if (BADGE_REQUIREMENTS.requiresDomainVerification && !domainVerified) {
     unmet.push(
       `Ownership of ${report.job.host} has not been verified, so we cannot let a badge for it be published.`,
@@ -88,5 +114,7 @@ export function isBadgeEligible(bundle: ReportBundle): BadgeVerdict {
     rulesetSemver: report.ruleset.semver,
     verifiedOn: finished === null ? null : finished.slice(0, 10),
     host: report.job.host,
+    profile: report.job.profile,
+    unresolvedSevere: unresolvedSevere.length,
   };
 }
