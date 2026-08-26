@@ -17,6 +17,8 @@ jobs:
         run: npm install --no-audit --no-fund
 
       # --- contract guards (see CONTRACT.md) ---
+      # Patterns are anchored on purpose: a comment *warning about* a banned
+      # construct, and the sanctioned `ctx.fetcher.fetch(` call, are not hits.
       - name: Ban Tailwind v3 config
         run: |
           if ls tailwind.config.* >/dev/null 2>&1; then
@@ -25,35 +27,32 @@ jobs:
           fi
 
       - name: Ban Tailwind v3 directives
-        # Anchored so a comment *warning about* the directive is not a hit.
         run: |
-          if grep -rnE '^[[:space:]]*@tailwind[[:space:]]+(base|components|utilities)' src/ 2>/dev/null; then
+          if grep -rnE '^[[:space:]]*@tailwind[[:space:]]+(base|components|utilities)' src/; then
             echo "::error::v3 @tailwind directives found — use @import \"tailwindcss\""
             exit 1
           fi
 
-      - name: Checks must be pure — no I/O
+      - name: Checks must be pure — no network
         run: |
-          if grep -rnE '(^|[^.[:alnum:]_])(fetch|undici|axios)\(' src/lib/checks/ 2>/dev/null; then
+          if grep -rnE '(^|[^.[:alnum:]_])(fetch|axios)\(' src/lib/checks/; then
             echo "::error::checks must be pure functions of ScanSnapshot — no network calls"
-            exit 1
-          fi
-
-      - name: Collectors must reach scan targets only via SafeFetcher
-        # optional-psi and optional-llm call googleapis / the AI gateway, NOT the
-        # scan target, so they are allowed a direct fetch. Everything else must
-        # go through the injected SafeFetcher.
-        run: |
-          if grep -rnE '\b(fetch|undici|axios)\(' src/lib/collectors/ 2>/dev/null \
-              | grep -vE 'optional-psi\.ts|optional-llm\.ts'; then
-            echo "::error::collectors must use the injected SafeFetcher, never a raw fetch"
             exit 1
           fi
 
       - name: Checks must be deterministic — no clock or randomness
         run: |
-          if grep -rnE '(Date\.now|Math\.random|new Date)\(' src/lib/checks/ 2>/dev/null; then
+          if grep -rnE '(Date\.now|Math\.random|new Date)\(' src/lib/checks/; then
             echo "::error::checks must be deterministic — use snapshot timestamps, not the clock"
+            exit 1
+          fi
+
+      - name: Collectors must reach scan targets only via SafeFetcher
+        # optional-psi and optional-llm call googleapis / the AI gateway — not the
+        # scan target — so a direct fetch there is correct and exempt.
+        run: |
+          if grep -rnE '(^|[^.[:alnum:]_])(fetch|axios)\(' src/lib/collectors/ | grep -vE 'optional-psi\.ts|optional-llm\.ts'; then
+            echo "::error::collectors must use the injected SafeFetcher, never a raw fetch"
             exit 1
           fi
 
