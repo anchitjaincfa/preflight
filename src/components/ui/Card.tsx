@@ -49,7 +49,8 @@ export interface CardHeaderProps
   /** Buttons, badges or links pinned to the right of the header. */
   actions?: React.ReactNode;
   /** Heading level for the title. Defaults to an h3. */
-  as?: "h2" | "h3" | "h4";
+  /** A focused page (badge, compare, scan) may use a card header as its h1. */
+  as?: "h1" | "h2" | "h3" | "h4";
 }
 
 export function CardHeader({
