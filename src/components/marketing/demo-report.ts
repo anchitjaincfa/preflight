@@ -21,7 +21,7 @@
  * deliberately public demo job, so it is safe to ship in the client bundle.
  * Never put a run token here: a run token can pump a job.
  */
-export const DEMO_REPORT_SHARE_TOKEN = "";
+export const DEMO_REPORT_SHARE_TOKEN = "j4rDVLgdRdx2dlZLCj06PN0epJ2G4y-VD2d7L4ebqV0";
 
 /**
  * Report routes live under /r/<shareToken> and are owned by the report agent
