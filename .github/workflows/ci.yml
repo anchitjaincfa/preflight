@@ -23,24 +23,46 @@ jobs:
             echo "::error::tailwind.config.* is banned — Tailwind v4 uses @theme in globals.css"
             exit 1
           fi
+
       - name: Ban Tailwind v3 directives
+        # Anchored so a comment *warning about* the directive is not a hit.
         run: |
-          if grep -rn "@tailwind \(base\|components\|utilities\)" src/ 2>/dev/null; then
+          if grep -rnE '^[[:space:]]*@tailwind[[:space:]]+(base|components|utilities)' src/ 2>/dev/null; then
             echo "::error::v3 @tailwind directives found — use @import \"tailwindcss\""
             exit 1
           fi
-      - name: Ban raw fetch to scan targets outside the safe fetcher
+
+      - name: Checks must be pure — no I/O
         run: |
-          if grep -rn --include=*.ts --include=*.tsx -E "\b(fetch|undici|axios)\(" src/lib/collectors src/lib/checks 2>/dev/null | grep -v "src/lib/fetcher"; then
-            echo "::error::collectors/checks must use the SafeFetcher, never raw fetch"
+          if grep -rnE '\b(fetch|undici|axios)\(' src/lib/checks/ 2>/dev/null; then
+            echo "::error::checks must be pure functions of ScanSnapshot — no network calls"
             exit 1
           fi
+
+      - name: Collectors must reach scan targets only via SafeFetcher
+        # optional-psi and optional-llm call googleapis / the AI gateway, NOT the
+        # scan target, so they are allowed a direct fetch. Everything else must
+        # go through the injected SafeFetcher.
+        run: |
+          if grep -rnE '\b(fetch|undici|axios)\(' src/lib/collectors/ 2>/dev/null \
+              | grep -vE 'optional-psi\.ts|optional-llm\.ts'; then
+            echo "::error::collectors must use the injected SafeFetcher, never a raw fetch"
+            exit 1
+          fi
+
+      - name: Checks must be deterministic — no clock or randomness
+        run: |
+          if grep -rnE '\b(Date\.now|Math\.random|new Date)\(' src/lib/checks/ 2>/dev/null; then
+            echo "::error::checks must be deterministic — use snapshot timestamps, not the clock"
+            exit 1
+          fi
+
       - name: Ban undeclared environment variables
         run: |
           missing=0
-          for v in $(grep -rhoE "process\.env\.[A-Z_0-9]+" src/ 2>/dev/null | sed 's/process\.env\.//' | sort -u); do
+          for v in $(grep -rhoE "process\.env\.[A-Z_0-9]+" src/ scripts/ 2>/dev/null | sed 's/process\.env\.//' | sort -u); do
             case "$v" in
-              NODE_ENV|VERCEL_*|NEXT_PUBLIC_APP_URL) continue;;
+              NODE_ENV|VERCEL_*|NEXT_PUBLIC_APP_URL|NEXT_RUNTIME) continue;;
             esac
             if ! grep -q "^$v=\|^# .*$v" .env.example; then
               echo "::error::undeclared env var: $v (add it to src/contracts/env.ts + .env.example)"
