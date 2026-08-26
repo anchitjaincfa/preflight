@@ -2,67 +2,49 @@
 //
 // The runner is the ONE executor for every producer, so it calls into three
 // modules owned by other agents: collectors (A2), the check registry
-// (integrator) and the artifact builder (A10). All three are imported by path,
-// as the brief requires, and none is stubbed here.
+// (integrator) and the artifact builder (A10).
 //
-// A2 has landed, so collection is a direct, fully typed call. The registry and
-// the artifact builder have not, so those two are read through a narrow
-// structural view with a little runtime probing — when a sibling's entrypoint
-// names an export slightly differently, the failure should be a legible message
-// on one step rather than a compile error that takes down the application.
+// This file previously probed for export names at runtime, because the registry
+// and the artifact builder had not landed when it was written. All three have
+// now landed, so the seams are direct, fully typed calls — the probing was
+// silently wrong (it looked for CHECKS/ALL_CHECKS/checkRegistry/registry and
+// buildDeliverables/buildFixKit/build; the real exports are `allChecks` and
+// `generateArtifacts`) and turned every scan into an opaque INTERNAL.
 import "server-only";
 
-import * as registryModule from "@/lib/checks/registry";
-import * as artifactsModule from "@/lib/artifacts";
-
 import type { StepKey } from "@/contracts/jobs";
+import type { BuilderId, FixPromptSummary, ArtifactSummary } from "@/contracts/api";
 import type { CheckDefinition, CheckResult, ScanSnapshot } from "@/contracts/scanner";
-import type { DeliverableBundle } from "@/lib/repo";
-import { internalFailure } from "./errors";
+import {
+  allChecks as registeredChecks,
+  checksForStep as registryChecksForStep,
+  type CHECK_GROUPS,
+} from "@/lib/checks/registry";
+import { generateArtifacts } from "@/lib/artifacts";
+import { buildFixPrompts, builderForStack } from "@/lib/prompts";
+import { fingerprintStack } from "@/lib/checks/experience";
+import { toReportFinding, type DeliverableBundle } from "@/lib/repo";
 import type { SnapshotJobFacts } from "./snapshot";
 
 /* -------------------------------------------------------------------------- */
 /* Check registry                                                              */
 /* -------------------------------------------------------------------------- */
 
-const REGISTRY_LIST_EXPORTS = ["CHECKS", "ALL_CHECKS", "checkRegistry", "registry"] as const;
-const REGISTRY_BY_STEP_EXPORTS = ["checksForStep", "getChecksForStep"] as const;
-
-/**
- * Which pillars each evaluation step owns. Used only when the registry does not
- * publish its own step mapping; it mirrors the step titles in `jobs.ts` —
- * transport & security, SEO/AEO/metadata, accessibility/trust/CRO, optional.
- */
-const PILLARS_BY_STEP: Readonly<Record<string, readonly string[]>> = {
-  checks_transport: ["security", "infrastructure"],
-  checks_discovery: ["seo", "metadata", "aeo"],
-  checks_experience: ["a11y", "mobile", "cro", "trust", "analytics", "stack"],
-  checks_optional: ["performance"],
-};
-
 export function allChecks(): readonly CheckDefinition[] {
-  const module = registryModule as unknown as Record<string, unknown>;
-  for (const name of REGISTRY_LIST_EXPORTS) {
-    const candidate = module[name];
-    if (Array.isArray(candidate)) return candidate as readonly CheckDefinition[];
-  }
-  throw internalFailure(
-    `@/lib/checks/registry exports none of: ${REGISTRY_LIST_EXPORTS.join(", ")}.`,
-  );
+  return registeredChecks;
 }
 
+/** Evaluation steps map 1:1 onto the registry's groups. */
+const EVALUATION_STEPS = new Set<string>([
+  "checks_transport",
+  "checks_discovery",
+  "checks_experience",
+  "checks_optional",
+]);
+
 export function checksForStep(step: StepKey): readonly CheckDefinition[] {
-  const module = registryModule as unknown as Record<string, unknown>;
-  for (const name of REGISTRY_BY_STEP_EXPORTS) {
-    const candidate = module[name];
-    if (typeof candidate === "function") {
-      const result = (candidate as (key: StepKey) => unknown)(step);
-      if (Array.isArray(result)) return result as readonly CheckDefinition[];
-    }
-  }
-  const pillars = PILLARS_BY_STEP[step];
-  if (pillars === undefined) return [];
-  return allChecks().filter((check) => pillars.includes(check.pillar));
+  if (!EVALUATION_STEPS.has(step)) return [];
+  return registryChecksForStep(step as keyof typeof CHECK_GROUPS);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -79,13 +61,28 @@ type DeliverableFn = (
   input: DeliverableInput,
 ) => Promise<Partial<DeliverableBundle>> | Partial<DeliverableBundle>;
 
-const ARTIFACT_EXPORTS = ["buildDeliverables", "buildFixKit", "build"] as const;
-
+/**
+ * Build the fix kit for one job.
+ *
+ * `GeneratedArtifact extends ArtifactSummary`, so artifacts pass straight
+ * through. Fix prompts need report-shaped findings, and the mapping from a
+ * stored check result to a `ReportFinding` already exists in the repo layer —
+ * reusing it keeps the prompt text identical to what the report renders.
+ *
+ * The builder dialect is chosen from the stack fingerprint, which only tailors
+ * at HIGH confidence and otherwise returns `generic`. Guessing "this is a
+ * Lovable site" and being wrong produces a prompt the reader cannot act on.
+ */
 export function resolveDeliverableBuilder(): DeliverableFn {
-  const module = artifactsModule as unknown as Record<string, unknown>;
-  for (const name of ARTIFACT_EXPORTS) {
-    const candidate = module[name];
-    if (typeof candidate === "function") return candidate as DeliverableFn;
-  }
-  throw internalFailure(`@/lib/artifacts exports none of: ${ARTIFACT_EXPORTS.join(", ")}.`);
+  return ({ snapshot, results }) => {
+    const artifacts: readonly ArtifactSummary[] = generateArtifacts(snapshot, results);
+
+    const findings = results.map((result) =>
+      toReportFinding(result as unknown as Parameters<typeof toReportFinding>[0]),
+    );
+    const builder: BuilderId = builderForStack(fingerprintStack(snapshot));
+    const fixPrompts: readonly FixPromptSummary[] = buildFixPrompts(findings, builder);
+
+    return { artifacts, fixPrompts };
+  };
 }
