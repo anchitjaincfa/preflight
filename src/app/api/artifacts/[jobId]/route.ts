@@ -2,35 +2,44 @@
 //
 // GET /api/artifacts/[jobId] — the fix-kit manifest for one scan.
 //
-// Returns the manifest, the README that goes in the archive, and the artifact
+// Returns the manifest, the README that goes into the archive, and the artifact
 // contents, so a client can assemble the ZIP without a second round trip. The
 // archive itself is built in the browser (jszip) by the report's FixKit
 // component; nothing here streams a binary.
 //
-// Auth is the same matrix as the report: the run token that created the scan,
-// the share token that was handed out with it, or a signed-in operator. There is
-// no unauthenticated path — a job id alone is not a capability.
-
+// Auth matrix, in order of precedence — identical to GET /api/scan/[id]/report,
+// and deliberately built from the same repo helpers rather than a wrapper of its
+// own, so the two routes can never drift apart:
+//   x-run-token     the person who started the scan
+//   x-share-token   someone they shared it with
+//   operator cookie an operator in the console
+//
+// A fix kit describes everything we found wrong with a site, so it is never
+// cached by a shared proxy: `Cache-Control: private, no-store`.
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import type { NextRequest } from "next/server";
 
-import { apiError, type ApiError, type ArtifactSummary } from "@/contracts/api";
-import { db, hasDb, isDatabaseUnavailable } from "@/db/client";
-import { artifacts as artifactsTable, scanJobs } from "@/db/schema";
+import type { ArtifactSummary } from "@/contracts/api";
+import { getOperatorSession, unauthorized } from "@/lib/auth";
+import {
+  PRIVATE_CACHE_HEADERS,
+  assertJobId,
+  jsonResponse,
+  loadArtifacts,
+  requireJob,
+  routeHandler,
+  verifyRunToken,
+  verifyShareToken,
+} from "@/lib/repo";
 import {
   archiveName,
   buildArtifactManifest,
   fixKitReadme,
   type ArtifactManifest,
 } from "@/lib/artifacts";
-// Shipped by the platform agent (A6). Resolves the run token header, the share
-// token and the operator session cookie against this job, and returns null when
-// none of them grants access. See the handoff note on this file.
-import { authorizeJobAccess } from "@/lib/auth";
 
 export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
 
 /** The payload of this route. Not a foundation contract — local to the fix kit. */
 export interface ArtifactKitResponse {
@@ -43,64 +52,26 @@ export interface ArtifactKitResponse {
   readonly artifacts: readonly ArtifactSummary[];
 }
 
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-
-function fail(status: number, body: ApiError): Response {
-  return Response.json(body, {
-    status,
-    headers: { "cache-control": "no-store" },
-  });
-}
-
 export async function GET(
-  request: Request,
+  request: NextRequest,
   context: RouteContext<"/api/artifacts/[jobId]">,
-): Promise<Response> {
-  const { jobId } = await context.params;
+) {
+  return routeHandler(async () => {
+    const params = await context.params;
+    const jobId = assertJobId(params.jobId);
+    const job = await requireJob(jobId);
 
-  if (typeof jobId !== "string" || !UUID.test(jobId)) {
-    return fail(400, apiError("BAD_REQUEST", "That is not a valid scan id."));
-  }
-
-  if (!hasDb()) {
-    return fail(
-      503,
-      apiError("DATABASE_UNAVAILABLE", "The database is not configured for this deployment."),
-    );
-  }
-
-  try {
-    const grant = await authorizeJobAccess(request, jobId);
-    if (grant === null) {
-      return fail(
-        401,
-        apiError(
-          "UNAUTHORIZED",
-          "This fix kit needs the run token from the scan, its share link, or an operator session.",
-        ),
+    const authorized =
+      verifyRunToken(job, request.headers.get("x-run-token")) ||
+      verifyShareToken(job, request.headers.get("x-share-token")) ||
+      (await getOperatorSession()) !== null;
+    if (!authorized) {
+      throw unauthorized(
+        "This fix kit requires its run token, a share token, or an operator session.",
       );
     }
 
-    const jobs = await db
-      .select({
-        id: scanJobs.id,
-        host: scanJobs.host,
-        demo: scanJobs.demo,
-      })
-      .from(scanJobs)
-      .where(eq(scanJobs.id, jobId))
-      .limit(1);
-
-    const job = jobs[0];
-    if (job === undefined) {
-      return fail(404, apiError("NOT_FOUND", "We have no scan with that id."));
-    }
-
-    const rows = await db
-      .select()
-      .from(artifactsTable)
-      .where(eq(artifactsTable.jobId, jobId));
+    const rows = await loadArtifacts(jobId);
 
     // Total, stable order — the manifest must not shuffle between two reads of
     // the same scan, or the ZIP the user downloads twice is not the same ZIP.
@@ -108,7 +79,7 @@ export async function GET(
       a.ordering === b.ordering ? a.filename.localeCompare(b.filename) : a.ordering - b.ordering,
     );
 
-    const summaries: readonly ArtifactSummary[] = ordered.map((row) => ({
+    const artifacts: readonly ArtifactSummary[] = ordered.map((row) => ({
       kind: row.kind,
       filename: row.filename,
       language: row.language,
@@ -130,26 +101,12 @@ export async function GET(
         jobId: job.id,
         host: job.host,
         demo: job.demo,
-        artifacts: summaries,
+        artifacts,
       }),
-      readme: fixKitReadme(job.host, summaries, job.demo),
-      artifacts: summaries,
+      readme: fixKitReadme(job.host, artifacts, job.demo),
+      artifacts,
     };
 
-    return Response.json(payload, {
-      status: 200,
-      // A capability token in the URL or a header must never be cached by a
-      // shared cache, and the kit changes whenever the scan is re-materialised.
-      headers: { "cache-control": "no-store" },
-    });
-  } catch (error) {
-    if (isDatabaseUnavailable(error)) {
-      return fail(503, error.payload);
-    }
-    // COMMANDMENT 17: a typed error, never a bare 500 with a stack trace.
-    return fail(
-      500,
-      apiError("INTERNAL", "We could not assemble the fix kit for that scan."),
-    );
-  }
+    return jsonResponse(payload, { headers: PRIVATE_CACHE_HEADERS });
+  });
 }

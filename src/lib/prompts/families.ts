@@ -21,24 +21,34 @@ export type FixFamily =
   | "performance"
   | "other";
 
+// First match wins, so the specific rules come before the pillar-wide ones.
+// Every id these patterns are written against is a real registry id.
 const BY_PREFIX: readonly (readonly [RegExp, FixFamily])[] = [
-  [/^seo\.(title|meta-description|description|canonical|page-title)/u, "metadata-head"],
+  // SEO-001 is fixed by removing a meta robots tag or an X-Robots-Tag header.
+  [/^seo\.noindex$/u, "metadata-head"],
+  [/^seo\.(title|meta-description|canonical)/u, "metadata-head"],
+  [/^metadata\.(open-graph|twitter-card|favicon|theme-color|share-image|manifest)/u, "metadata-head"],
   [/^metadata\./u, "metadata-head"],
   [/^seo\.robots/u, "robots"],
-  [/^aeo\.(robots-ai-crawlers|ai-crawler|ai-crawlers)/u, "robots"],
-  [/^seo\.crawlable/u, "robots"],
+  [/^aeo\.ai-crawler/u, "robots"],
   [/^seo\.sitemap/u, "sitemap"],
   [/^aeo\.llms/u, "llms"],
-  [/^aeo\.(json-ld|structured-data|entity-identity|identity|organization)/u, "structured-data"],
+  [/^aeo\.(structured-data|entity-identity|semantic-structure|freshness)/u, "structured-data"],
+  // Security findings that are NOT fixed by a response header.
+  [/^security\.(https-final-url|mixed-content)/u, "other"],
+  [/^security\.(inline-credential|bundled-credential|client-config)/u, "other"],
+  [/^security\.(cookie-flags|source-maps)/u, "other"],
   [/^security\./u, "response-headers"],
-  [/^trust\.(not-found|soft-404)/u, "not-found"],
+  [/^trust\.not-found-status/u, "not-found"],
   [/^trust\.(privacy|terms)/u, "legal-page"],
   [/^analytics\./u, "analytics"],
   [/^a11y\./u, "markup"],
   [/^mobile\./u, "markup"],
   [/^cro\./u, "markup"],
-  [/^seo\.(internal-links|link|heading)/u, "links"],
+  [/^trust\./u, "markup"],
+  [/^seo\.(broken-links|redirect-links|duplicate-titles|indexing-conflicts|internal-links|heading|h1|url-shape)/u, "links"],
   [/^performance\./u, "performance"],
+  [/^infrastructure\./u, "other"],
 ];
 
 export function fixFamily(checkId: string, pillar: Pillar): FixFamily {

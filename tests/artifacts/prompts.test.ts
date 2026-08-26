@@ -20,7 +20,7 @@ function findingFor(checkId: string): ReportFinding {
 }
 
 describe("buildFixPrompt", () => {
-  const ogImage = findingFor("metadata.og-image");
+  const ogImage = findingFor("metadata.open-graph-image");
 
   it("produces a prompt for every builder", () => {
     for (const builder of ALL_BUILDERS) {
@@ -59,7 +59,7 @@ describe("buildFixPrompt", () => {
   });
 
   it("repeats the sampling caveat when the finding was sampled", () => {
-    const sampled = findingFor("trust.privacy-policy-link");
+    const sampled = findingFor("seo.broken-links-sampled");
     expect(sampled.sampling).not.toBeNull();
     const prompt = buildFixPrompt(sampled, "generic");
     expect(prompt).toContain("not from the whole site");
@@ -121,7 +121,7 @@ describe("buildFixPrompt", () => {
   it("redacts credential-shaped values out of evidence before they reach a prompt", () => {
     const poisoned: ReportFinding = {
       ...ogImage,
-      checkId: "metadata.og-image",
+      checkId: "metadata.open-graph-image",
       summary: "The build leaked sk-abcdefghijklmnopqrstuvwxyz012345 into the page.",
       evidence: [
         {
@@ -144,7 +144,7 @@ describe("buildFixPrompt", () => {
   it("turns a credential finding into a rotation prompt that never shows the value", () => {
     const secret: ReportFinding = {
       ...ogImage,
-      checkId: "security.inline-secrets",
+      checkId: "security.inline-credential-signatures",
       title: "A private API key is visible in the page source",
       evidence: [
         {

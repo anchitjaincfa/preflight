@@ -41,12 +41,10 @@ export function redactSecrets(value: string): string {
  * about rotation and never reproduces the value — not even a redacted one.
  */
 const SECRET_CHECK_IDS: readonly string[] = [
-  "security.inline-secrets",
-  "security.exposed-secrets",
-  "security.secret-signatures",
-  "security.script-secrets",
-  "security.js-secrets",
-  "security.bundled-secrets",
+  // SEC-009 — a credential signature in the inline HTML.
+  "security.inline-credential-signatures",
+  // ASSET-006 — a credential signature in a sampled JavaScript bundle.
+  "security.bundled-credential-signatures",
 ];
 
 export function isSecretFinding(checkId: string): boolean {

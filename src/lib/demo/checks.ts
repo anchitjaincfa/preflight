@@ -159,7 +159,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "seo.indexable",
+    id: "seo.noindex",
     pillar: "seo",
     severity: "blocker",
     title: "Search engines are allowed to index this page",
@@ -205,7 +205,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "seo.crawlable",
+    id: "seo.robots-disallow-all",
     pillar: "seo",
     severity: "blocker",
     title: "robots.txt does not block ordinary search crawlers",
@@ -368,7 +368,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "seo.internal-links",
+    id: "seo.broken-links-sampled",
     pillar: "seo",
     severity: "critical",
     title: "Sampled internal links resolve",
@@ -396,7 +396,36 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "security.https",
+    id: "seo.duplicate-titles-sampled",
+    pillar: "seo",
+    severity: "warning",
+    title: "Sampled pages have distinct titles",
+    whyItMatters:
+      "Two pages with the same title compete with each other in search results. This is a sample of your pages, not an audit of all of them.",
+    evidenceMode: "SAMPLED",
+    sampled: true,
+    pass: {
+      summary: "Every page we sampled had a title of its own.",
+      evidence: [ev("element", "Distinct titles", "4 of 4 sampled pages", "a distinct title per page", "/samples/pages", "title")],
+    },
+    fail: {
+      summary:
+        "Two of the pages we sampled share a title. That is two of four pages, not a statement about your whole site.",
+      evidence: [
+        ev("element", "Duplicate title", "\"Acme\" on /features and /about", "a distinct title per page", "/samples/pages/1/dom/titles/0", "title"),
+      ],
+      fix: fix(
+        "Give each page a title that names that page.",
+        "S",
+        ["List the pages sharing a title. If your framework sets one title in a shared layout, that is the cause."],
+        ["Set a per-page title, keeping the brand suffix consistent."],
+        ["Fetch each affected URL and read its <title> back; they should all differ."],
+        ["Restore the shared title."],
+      ),
+    },
+  },
+  {
+    id: "security.https-final-url",
     pillar: "security",
     severity: "critical",
     title: "The final URL is served over HTTPS",
@@ -446,7 +475,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "security.content-security-policy",
+    id: "security.csp",
     pillar: "security",
     severity: "warning",
     title: "A Content-Security-Policy is present",
@@ -472,7 +501,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "security.frame-ancestors",
+    id: "security.framing",
     pillar: "security",
     severity: "warning",
     title: "The page cannot be framed by another site",
@@ -497,7 +526,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "security.content-type-options",
+    id: "security.nosniff",
     pillar: "security",
     severity: "warning",
     title: "X-Content-Type-Options: nosniff is set",
@@ -572,7 +601,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "metadata.open-graph",
+    id: "metadata.open-graph-core",
     pillar: "metadata",
     severity: "warning",
     title: "Open Graph tags are present",
@@ -597,7 +626,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "metadata.og-image",
+    id: "metadata.open-graph-image",
     pillar: "metadata",
     severity: "warning",
     title: "A share image is declared",
@@ -672,7 +701,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "aeo.json-ld-present",
+    id: "aeo.structured-data",
     pillar: "aeo",
     severity: "warning",
     title: "The page publishes structured data",
@@ -752,7 +781,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "aeo.robots-ai-crawlers",
+    id: "aeo.ai-crawler-rules",
     pillar: "aeo",
     severity: "warning",
     title: "AI crawlers are allowed to read the site",
@@ -780,7 +809,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "analytics.analytics-installed",
+    id: "analytics.tag-present",
     pillar: "analytics",
     severity: "warning",
     title: "An analytics tag is present in the served HTML",
@@ -805,16 +834,16 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "analytics.conversion-tracking",
+    id: "analytics.ad-pixels",
     pillar: "analytics",
     severity: "info",
-    title: "Conversion events are recorded",
+    title: "Advertising and remarketing pixels",
     whyItMatters:
-      "Page views tell you traffic arrived. Only a conversion event tells you anything happened. Whether one fires cannot be established from HTML.",
+      "An inventory, not a judgement. A pixel being present does not prove it fires, and it certainly does not prove it waits for consent. Weight zero: this never moves your score.",
     evidenceMode: "DEMO_DATA",
     pass: {
       summary:
-        "SEEDED DEMO RESULT. This row exists to show what the DEMO_DATA evidence mode looks like in the report — nothing was measured. On a real scan this check is UNKNOWN and becomes a manual task.",
+        "SEEDED DEMO RESULT. Nothing was measured to produce this row: it exists so the report has a live example of the DEMO_DATA evidence mode, which is what seeded evidence must always be labelled as. On a real scan this check reads the served HTML and reports AUTOMATED.",
       evidence: [
         ev("provider", "Seeded value", "demo data, not an observation", "a real observation on a real scan", "/optional/llm"),
       ],
@@ -876,22 +905,25 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     notApplicable: { reason: "This page has no form controls, so there is nothing to label." },
   },
   {
-    id: "a11y.keyboard-navigation",
-    pillar: "a11y",
-    severity: "critical",
-    title: "The page can be operated with a keyboard",
+    id: "trust.business-identity",
+    pillar: "trust",
+    severity: "warning",
+    title: "The site says who is behind it",
     whyItMatters:
-      "Focus order and visible focus rings only exist in a rendered browser. Guessing at them from HTML would be inventing a result.",
+      "We can see whether a company name, an address or a contact route is printed on the page. Whether any of it is TRUE is not something a fetch can establish, so the answer comes from a human reading the page.",
     evidenceMode: "MANUAL_REVIEW",
     gate: MANUAL_GATE,
     pass: {
-      summary: "Not reachable by automation.",
-      evidence: [],
+      summary:
+        "An operator read the page and confirmed the business identity is stated and matches the company register entry.",
+      evidence: [
+        ev("text", "Reviewed by", "operator, manual review", "a human confirmation", "/root/dom/text/excerpt", "footer"),
+      ],
     },
     unknown: {
       summary:
-        "We cannot answer this from the HTML alone, so we have not guessed. It is on your manual checklist as a two-minute Tab-key walk through the page.",
-      evidence: [ev("collection_error", "Rendered DOM", "not collected", "a rendered browser session", "/capabilities/dom.rendered")],
+        "This one is answered by a person, not by the scan. It is on your manual checklist: we can find the words on the page, but we cannot verify that the company they name is real or that the address is current.",
+      evidence: [ev("collection_error", "Human review", "not performed", "a human confirmation", "/capabilities/dom.rendered")],
     },
   },
   {
@@ -952,15 +984,14 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     title: "A privacy policy is linked",
     whyItMatters:
       "This site has forms or tracking, which makes a policy applicable. We can see the link; we cannot judge whether the policy is legally sufficient.",
-    evidenceMode: "SAMPLED",
-    sampled: true,
+    evidenceMode: "AUTOMATED",
     pass: {
-      summary: "A privacy policy link was found on the pages we sampled.",
+      summary: "A privacy policy link was found on the page.",
       evidence: [ev("url", "Privacy link", "/privacy", "a link to a privacy policy", "/root/dom/links/3", 'footer a[href="/privacy"]')],
     },
     fail: {
-      summary: "We found no privacy-policy link on any of the pages we sampled, and this site has a form or tracking on it.",
-      evidence: [ev("url", "Privacy link", "none found in 4 sampled pages", "a link to a privacy policy", "/root/dom/links", "footer a")],
+      summary: "We found no privacy-policy link on this page, and this site has a form or tracking on it.",
+      evidence: [ev("url", "Privacy link", "no link matching /privacy on the page", "a link to a privacy policy", "/root/dom/links", "footer a")],
       fix: fix(
         "Publish a privacy policy and link it from every page.",
         "M",
@@ -978,15 +1009,14 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     severity: "warning",
     title: "Terms of service are linked",
     whyItMatters: "Whether terms are needed depends on your business. This check reads commercial signals in your markup and can be wrong in both directions.",
-    evidenceMode: "SAMPLED",
-    sampled: true,
+    evidenceMode: "AUTOMATED",
     pass: {
-      summary: "A terms link was found on the pages we sampled.",
+      summary: "A terms link was found on the page.",
       evidence: [ev("url", "Terms link", "/terms", "a link to terms of service", "/root/dom/links/4", 'footer a[href="/terms"]')],
     },
     fail: {
-      summary: "We found commercial language on this site but no terms link on any of the pages we sampled.",
-      evidence: [ev("url", "Terms link", "none found in 4 sampled pages", "a link to terms of service", "/root/dom/links", "footer a")],
+      summary: "We found commercial language on this page but no terms link on it.",
+      evidence: [ev("url", "Terms link", "no link matching /terms on the page", "a link to terms of service", "/root/dom/links", "footer a")],
       fix: fix(
         "Publish terms of service and link them.",
         "M",
@@ -1026,7 +1056,7 @@ export const DEMO_CHECKS: readonly DemoCheckTemplate[] = [
     },
   },
   {
-    id: "performance.ttfb",
+    id: "performance.scanner-ttfb",
     pillar: "performance",
     severity: "warning",
     title: "Time to first byte from our scanner",

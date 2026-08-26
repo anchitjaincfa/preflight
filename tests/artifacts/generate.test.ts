@@ -59,24 +59,24 @@ const EVERYTHING_FAILS = {
   "seo.robots-txt": "FAIL",
   "seo.sitemap-present": "FAIL",
   "aeo.llms-txt": "FAIL",
-  "aeo.json-ld-present": "FAIL",
+  "aeo.structured-data": "FAIL",
   "seo.meta-description": "FAIL",
   "seo.canonical": "FAIL",
-  "metadata.open-graph": "FAIL",
-  "metadata.og-image": "FAIL",
+  "metadata.open-graph-core": "FAIL",
+  "metadata.open-graph-image": "FAIL",
   "metadata.twitter-card": "FAIL",
   "metadata.favicon": "FAIL",
   "security.hsts": "FAIL",
-  "security.content-security-policy": "FAIL",
-  "security.frame-ancestors": "FAIL",
-  "security.content-type-options": "FAIL",
+  "security.csp": "FAIL",
+  "security.framing": "FAIL",
+  "security.nosniff": "FAIL",
   "security.referrer-policy": "FAIL",
   "security.permissions-policy": "FAIL",
   "trust.not-found-status": "FAIL",
-  "analytics.analytics-installed": "FAIL",
+  "analytics.tag-present": "FAIL",
   "trust.privacy-policy-link": "FAIL",
   "trust.terms-link": "FAIL",
-  "aeo.robots-ai-crawlers": "FAIL",
+  "aeo.ai-crawler-rules": "FAIL",
 } as const;
 
 function generateFor(site: DemoSiteSpec, outcomes: Record<string, string>, token?: string) {
@@ -274,7 +274,7 @@ describe("generateArtifacts", () => {
   it("does not ask a blocked site to prove domain control", () => {
     const blocked = generateFor(
       BARE_SITE,
-      { ...EVERYTHING_FAILS, "seo.indexable": "FAIL" },
+      { ...EVERYTHING_FAILS, "seo.noindex": "FAIL" },
       "tok_demo_verify_1234",
     );
     expect(blocked.some((artifact) => artifact.kind === "domain-verification")).toBe(false);
@@ -292,7 +292,7 @@ describe("generateArtifacts", () => {
     }
     const blocking = generateFor(
       { ...EXISTING_FILES_SITE, robots: { status: 200, body: "User-agent: *\nDisallow: /\n" } },
-      { ...EVERYTHING_FAILS, "seo.crawlable": "FAIL" },
+      { ...EVERYTHING_FAILS, "seo.robots-disallow-all": "FAIL" },
     );
     const plan = blocking.find((artifact) => artifact.filename === "merge-plans/robots.txt.md");
     expect(plan?.additive).toBe(false);
